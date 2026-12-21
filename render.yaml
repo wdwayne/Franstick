@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: sticker-api
+    runtime: node
+    plan: starter
+    rootDir: .
+    buildCommand: npm ci && npm run db:migrate -w @sticker/api
+    startCommand: npm run start -w @sticker/api
+    healthCheckPath: /ready
+    envVars:
+      - { key: NODE_ENV, value: production }
+      - { key: TRUST_PROXY, value: '1' }
+      - { key: EMAIL_PROVIDER, value: resend }
+      - { key: IMAGE_PROVIDER, value: cloudinary }
+      - { key: SESSION_SECRET, generateValue: true }
+      - { key: DATABASE_URL, sync: false }
+      - { key: FRONTEND_URL, sync: false }
+      - { key: RESEND_API_KEY, sync: false }
+      - { key: EMAIL_FROM, sync: false }
+      - { key: CLOUDINARY_CLOUD_NAME, sync: false }
+      - { key: CLOUDINARY_API_KEY, sync: false }
+      - { key: CLOUDINARY_API_SECRET, sync: false }

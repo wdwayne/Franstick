@@ -1,0 +1,371 @@
+// Sticker platform data model (SEP-TD-001 §3).
+// Money is integer JMD. Timestamps are timestamptz (UTC). Primary keys are UUIDs.
+// CHECK constraints and partial indexes Prisma cannot express live in the migration SQL.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  CUSTOMER
+  ADMIN
+}
+
+enum RequestStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  REJECTED
+  QUOTE_ISSUED
+  QUOTE_ACCEPTED
+  QUOTE_DECLINED
+  QUOTE_EXPIRED
+  ORDERED
+}
+
+enum QuoteStatus {
+  ISSUED
+  ACCEPTED
+  DECLINED
+  EXPIRED
+  SUPERSEDED
+  PURCHASED
+}
+
+enum OrderStatus {
+  PROCESSING
+  PREPARING
+  DISPATCHED
+  DELIVERED
+  CANCELLED
+}
+
+enum OrderItemType {
+  PRODUCT
+  QUOTE
+}
+
+enum InventoryReason {
+  INITIAL_STOCK
+  ORDER_PLACED
+  ORDER_CANCELLED
+  ADMIN_ADJUSTMENT
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+}
+
+enum EmailTemplate {
+  VERIFY_EMAIL
+  PASSWORD_RESET
+  ORDER_CONFIRMATION
+  ORDER_CANCELLED
+  ORDER_DISPATCHED
+  REQUEST_UNDER_REVIEW
+  REQUEST_REJECTED
+  QUOTE_ISSUED
+  QUOTE_DECISION_ADMIN
+  ADMIN_INVITATION
+}
+
+model User {
+  id           String    @id @default(uuid()) @db.Uuid
+  name         String
+  email        String    @unique // stored normalised (lower-case); CHECK enforces it
+  phone        String
+  passwordHash String
+  role         Role      @default(CUSTOMER)
+  isVerified   Boolean   @default(false)
+  isActive     Boolean   @default(true)
+  deletedAt    DateTime? @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime  @updatedAt @db.Timestamptz(3)
+
+  cart                Cart?
+  orders              Order[]
+  customRequests      CustomRequest[]
+  quotesIssued        Quote[]                  @relation("QuoteIssuer")
+  verificationTokens  EmailVerificationToken[]
+  passwordResetTokens PasswordResetToken[]
+  invitationsCreated  AdminInvitation[]        @relation("InvitationCreator")
+  invitationsAccepted AdminInvitation[]        @relation("InvitationAcceptor")
+  inventoryMovements  InventoryMovement[]
+  statusChanges       OrderStatusHistory[]
+  notifications       EmailNotification[]
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  newEmail  String? // set when the token verifies an email *change*
+  tokenHash String    @unique
+  expiresAt DateTime  @db.Timestamptz(3)
+  usedAt    DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime  @db.Timestamptz(3)
+  usedAt    DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Category {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String    @unique
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
+  products  Product[]
+}
+
+model Product {
+  id            String   @id @default(uuid()) @db.Uuid
+  categoryId    String   @db.Uuid
+  name          String
+  description   String   @default("")
+  priceJmd      Int
+  stockQuantity Int      @default(0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+
+  category           Category            @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  images             ProductImage[]
+  cartItems          CartItem[]
+  orderItems         OrderItem[]
+  inventoryMovements InventoryMovement[]
+
+  @@index([isActive, categoryId])
+  @@index([priceJmd])
+}
+
+model ProductImage {
+  id           String   @id @default(uuid()) @db.Uuid
+  productId    String   @db.Uuid
+  storageKey   String
+  displayOrder Int
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  product      Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, displayOrder])
+}
+
+model Cart {
+  id        String     @id @default(uuid()) @db.Uuid
+  userId    String     @unique @db.Uuid
+  createdAt DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime   @updatedAt @db.Timestamptz(3)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items     CartItem[]
+}
+
+model CartItem {
+  id        String   @id @default(uuid()) @db.Uuid
+  cartId    String   @db.Uuid
+  productId String?  @db.Uuid
+  quoteId   String?  @unique @db.Uuid // a quote can sit in at most one cart
+  quantity  Int
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  cart      Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product   Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quote     Quote?   @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+
+  @@unique([cartId, productId]) // NULL productIds are distinct in PostgreSQL, so this is the partial unique rule
+}
+
+model CustomRequest {
+  id          String               @id @default(uuid()) @db.Uuid
+  userId      String               @db.Uuid
+  description String
+  status      RequestStatus        @default(SUBMITTED)
+  submittedAt DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime             @updatedAt @db.Timestamptz(3)
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  images      CustomRequestImage[]
+  quotes      Quote[]
+
+  @@index([userId])
+  @@index([status, submittedAt])
+}
+
+model CustomRequestImage {
+  id         String        @id @default(uuid()) @db.Uuid
+  requestId  String        @db.Uuid
+  storageKey String
+  mimeType   String
+  sizeBytes  Int
+  createdAt  DateTime      @default(now()) @db.Timestamptz(3)
+  request    CustomRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId])
+}
+
+model Quote {
+  id                        String        @id @default(uuid()) @db.Uuid
+  requestId                 String        @db.Uuid
+  issuerId                  String        @db.Uuid
+  amountJmd                 Int
+  status                    QuoteStatus   @default(ISSUED)
+  issuedAt                  DateTime      @default(now()) @db.Timestamptz(3)
+  expiresAt                 DateTime      @db.Timestamptz(3)
+  decisionAt                DateTime?     @db.Timestamptz(3)
+  acceptedCheckoutExpiresAt DateTime?     @db.Timestamptz(3)
+  createdAt                 DateTime      @default(now()) @db.Timestamptz(3)
+  request                   CustomRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  issuer                    User          @relation("QuoteIssuer", fields: [issuerId], references: [id], onDelete: Restrict)
+  cartItem                  CartItem?
+  orderItem                 OrderItem?
+
+  @@index([requestId])
+}
+
+model DeliveryLocation {
+  id             String  @id @default(uuid()) @db.Uuid
+  name           String  @unique
+  deliveryFeeJmd Int
+  isActive       Boolean @default(true)
+  orders         Order[]
+}
+
+model Order {
+  id                   String      @id @default(uuid()) @db.Uuid
+  reference            String      @unique
+  userId               String      @db.Uuid
+  deliveryLocationId   String?     @db.Uuid
+  deliveryLocationName String
+  subtotalJmd          Int
+  deliveryFeeJmd       Int
+  totalJmd             Int
+  status               OrderStatus @default(PROCESSING)
+  idempotencyKey       String
+  requestHash          String
+  cancelledAt          DateTime?   @db.Timestamptz(3)
+  createdAt            DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime    @updatedAt @db.Timestamptz(3)
+
+  user             User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  deliveryLocation DeliveryLocation?    @relation(fields: [deliveryLocationId], references: [id], onDelete: SetNull)
+  items            OrderItem[]
+  history          OrderStatusHistory[]
+  movements        InventoryMovement[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+model OrderItem {
+  id               String        @id @default(uuid()) @db.Uuid
+  orderId          String        @db.Uuid
+  type             OrderItemType
+  productId        String?       @db.Uuid
+  quoteId          String?       @unique @db.Uuid // a purchased quote links to exactly one order item
+  itemNameSnapshot String
+  unitPriceJmd     Int
+  quantity         Int
+  lineTotalJmd     Int
+  order            Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  product          Product?      @relation(fields: [productId], references: [id], onDelete: SetNull)
+  quote            Quote?        @relation(fields: [quoteId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+}
+
+model AdminInvitation {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String
+  tokenHash    String    @unique
+  createdById  String    @db.Uuid
+  acceptedById String?   @db.Uuid
+  expiresAt    DateTime  @db.Timestamptz(3)
+  acceptedAt   DateTime? @db.Timestamptz(3)
+  revokedAt    DateTime? @db.Timestamptz(3)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
+  createdBy    User      @relation("InvitationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  acceptedBy   User?     @relation("InvitationAcceptor", fields: [acceptedById], references: [id], onDelete: SetNull)
+
+  @@index([email])
+}
+
+model InventoryMovement {
+  id             String          @id @default(uuid()) @db.Uuid
+  productId      String          @db.Uuid
+  orderId        String?         @db.Uuid
+  actorId        String?         @db.Uuid
+  quantityChange Int
+  reason         InventoryReason
+  note           String?
+  idempotencyKey String          @unique
+  createdAt      DateTime        @default(now()) @db.Timestamptz(3)
+  product        Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  order          Order?          @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  actor          User?           @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([productId, createdAt])
+}
+
+model OrderStatusHistory {
+  id        String       @id @default(uuid()) @db.Uuid
+  orderId   String       @db.Uuid
+  actorId   String?      @db.Uuid
+  oldStatus OrderStatus?
+  newStatus OrderStatus
+  note      String?
+  changedAt DateTime     @default(now()) @db.Timestamptz(3)
+  order     Order        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  actor     User?        @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([orderId, changedAt])
+}
+
+model EmailNotification {
+  id                String             @id @default(uuid()) @db.Uuid
+  userId            String?            @db.Uuid
+  orderId           String?            @db.Uuid
+  requestId         String?            @db.Uuid
+  quoteId           String?            @db.Uuid
+  recipient         String
+  template          EmailTemplate
+  payload           Json               @default("{}") // ids only; raw tokens are minted at send time and never stored
+  status            NotificationStatus @default(PENDING)
+  attempts          Int                @default(0)
+  providerMessageId String?
+  lastError         String?
+  nextAttemptAt     DateTime?          @db.Timestamptz(3)
+  lastAttemptAt     DateTime?          @db.Timestamptz(3)
+  sentAt            DateTime?          @db.Timestamptz(3)
+  createdAt         DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime           @updatedAt @db.Timestamptz(3)
+  user              User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([status, nextAttemptAt])
+  @@index([createdAt])
+}
+
+/// Retryable cleanup for storage objects whose deletion failed (TD §7.2).
+model StorageCleanupTask {
+  id         String   @id @default(uuid()) @db.Uuid
+  storageKey String
+  isPrivate  Boolean
+  attempts   Int      @default(0)
+  lastError  String?
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+}
