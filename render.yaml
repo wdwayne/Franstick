@@ -1,10 +1,12 @@
+# Render Blueprint: API (web service) + website (static site). Database lives on Neon, not Render.
+# IMPORTANT: build with `--include=dev`. Render sets NODE_ENV=production, and npm would otherwise skip
+# devDependencies (tsx, prisma), which this project needs to build and to start.
 services:
   - type: web
     name: sticker-api
     runtime: node
-    plan: starter
-    rootDir: .
-    buildCommand: npm ci && npm run db:migrate -w @sticker/api
+    plan: free            # free = sleeps after 15 min idle (slow first request). Use `starter` for always-on.
+    buildCommand: npm ci --include=dev && npm run db:migrate -w @sticker/api
     startCommand: npm run start -w @sticker/api
     healthCheckPath: /ready
     envVars:
@@ -13,10 +15,24 @@ services:
       - { key: EMAIL_PROVIDER, value: resend }
       - { key: IMAGE_PROVIDER, value: cloudinary }
       - { key: SESSION_SECRET, generateValue: true }
-      - { key: DATABASE_URL, sync: false }
-      - { key: FRONTEND_URL, sync: false }
+      - { key: DATABASE_URL, sync: false }          # Neon DIRECT string (no "-pooler")
+      - { key: FRONTEND_URL, sync: false }          # https://<your-static-site>.onrender.com
       - { key: RESEND_API_KEY, sync: false }
       - { key: EMAIL_FROM, sync: false }
       - { key: CLOUDINARY_CLOUD_NAME, sync: false }
       - { key: CLOUDINARY_API_KEY, sync: false }
       - { key: CLOUDINARY_API_SECRET, sync: false }
+
+  - type: web
+    name: sticker-web
+    runtime: static
+    buildCommand: npm ci --include=dev && npm run build -w @sticker/web
+    staticPublishPath: apps/web/dist
+    routes:
+      # ORDER MATTERS: first matching rule wins, so /api/* must come before the catch-all.
+      - type: rewrite
+        source: /api/*
+        destination: https://sticker-api.onrender.com/api/*   # replace with YOUR api URL
+      - type: rewrite
+        source: /*
+        destination: /index.html
